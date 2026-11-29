@@ -11,6 +11,8 @@ from starlette.responses import JSONResponse
 from starlette.routing import Mount, Route
 import uvicorn
 
+from workspace import workspace_routes
+
 PORT = int(os.getenv("PORT", "10000"))
 mcp = FastMCP("Browser AI", stateless_http=True, json_response=True)
 _playwright = _browser = _context = _page = None
@@ -19,18 +21,26 @@ _browser_lock = asyncio.Lock()
 
 def validate_public_url(url: str) -> str:
     parsed = urlparse(url.strip())
-    if parsed.scheme not in ("http", "https") or not parsed.hostname:
-        raise ValueError("Разрешены только полные HTTP/HTTPS-адреса.")
-    host = parsed.hostname.lower()
+    if parsed.scheme not in ("http", "https") or not parsed.hostname or parsed.username or parsed.password:
+        raise ValueError("Разрешены только полные HTTP/HTTPS-адреса без встроенных учётных данных.")
+    host = parsed.hostname.lower().rstrip(".")
     if host == "localhost" or host.endswith((".localhost", ".local", ".internal")):
         raise ValueError("Локальные и внутренние адреса запрещены.")
     try:
-        addresses = {item[4][0] for item in socket.getaddrinfo(host, None)}
+        addresses = {item[4][0] for item in socket.getaddrinfo(host, None, type=socket.SOCK_STREAM)}
     except socket.gaierror as exc:
         raise ValueError("Не удалось определить адрес сайта.") from exc
-    if any(not ipaddress.ip_address(a).is_global for a in addresses):
+    if not addresses or any(not ipaddress.ip_address(a).is_global for a in addresses):
         raise ValueError("Переход на локальные, частные или служебные IP запрещён.")
     return url.strip()
+
+
+async def _guard_browser_route(route):
+    try:
+        validate_public_url(route.request.url)
+        await route.continue_()
+    except Exception:
+        await route.abort("blockedbyclient")
 
 
 async def ensure_browser():
@@ -41,6 +51,7 @@ async def ensure_browser():
         _playwright = await async_playwright().start()
     _browser = await _playwright.chromium.launch(headless=True)
     _context = await _browser.new_context(viewport={"width": 1365, "height": 900}, accept_downloads=False)
+    await _context.route("**/*", _guard_browser_route)
     _page = await _context.new_page()
     _page.set_default_timeout(10000)
     return _page
@@ -48,7 +59,7 @@ async def ensure_browser():
 
 @mcp.tool()
 async def browser_open(url: str) -> str:
-    """Открывает публичный сайт, указанный пользователем. Браузер запускается только по этому вызову."""
+    """Открывает публичный сайт. Запросы и перенаправления к локальным/частным адресам блокируются."""
     async with _browser_lock:
         page = await ensure_browser()
         response = await page.goto(validate_public_url(url), wait_until="domcontentloaded", timeout=30000)
@@ -82,7 +93,7 @@ async def browser_fill(field: str, value: str) -> str:
 
 @mcp.tool()
 async def browser_click(text: str, confirmed: bool = False) -> str:
-    """Нажимает элемент по точному тексту. confirmed=true допускается только после явного подтверждения пользователя."""
+    """Нажимает элемент по точному тексту только после явного подтверждения пользователя."""
     async with _browser_lock:
         if _page is None or _page.is_closed():
             return "Браузер не открыт. Сначала вызови browser_open."
@@ -97,7 +108,7 @@ async def browser_click(text: str, confirmed: bool = False) -> str:
 
 @mcp.tool()
 async def browser_close() -> str:
-    """Закрывает браузерную сессию и освобождает ресурсы."""
+    """Закрывает общую браузерную сессию и освобождает ресурсы."""
     global _playwright, _browser, _context, _page
     async with _browser_lock:
         if _context:
@@ -119,7 +130,8 @@ class BearerAuthMiddleware:
         self.app, self.token = app, token.encode()
 
     async def __call__(self, scope, receive, send):
-        if scope["type"] != "http" or scope.get("path", "").startswith("/health"):
+        path = scope.get("path", "")
+        if scope["type"] != "http" or path == "/health" or not path.startswith("/mcp"):
             return await self.app(scope, receive, send)
         auth = dict(scope.get("headers", [])).get(b"authorization", b"")
         if not self.token or auth != b"Bearer " + self.token:
@@ -133,6 +145,7 @@ def create_app():
         raise RuntimeError("BROWSER_AI_TOKEN обязателен (минимум 32 символа).")
     app = Starlette(routes=[
         Route("/health", health, methods=["GET"]),
+        *workspace_routes(),
         Mount("/mcp", app=mcp.streamable_http_app()),
     ])
     app.add_middleware(BearerAuthMiddleware, token=token)
