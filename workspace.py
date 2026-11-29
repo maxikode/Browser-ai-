@@ -116,7 +116,7 @@ async def logout(request: Request):
 
 
 async def home(request: Request):
-    return APP_PAGE if _session(request) else Response(status_code=303, headers={"Location": "/login"})
+    return HTMLResponse(APP_PAGE) if _session(request) else Response(status_code=303, headers={"Location": "/login"})
 
 
 async def list_files(request: Request):
