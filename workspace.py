@@ -113,7 +113,7 @@ async def login(request: Request):
         return JSONResponse({"error": "Некорректный запрос."}, status_code=400)
     if not hmac.compare_digest(supplied.encode(), SECRET):
         return JSONResponse({"error": "Неверный ключ доступа."}, status_code=401)
-    session_id = secrets.token_hex(24)
+    session_id = hmac.new(SECRET, b"browser-ai-owner", hashlib.sha256).hexdigest()[:48]
     _workspace(session_id)
     response = JSONResponse({"ok": True})
     response.set_cookie(COOKIE_NAME, _sign(session_id), httponly=True, secure=True, samesite="strict", max_age=COOKIE_TTL, path="/")
