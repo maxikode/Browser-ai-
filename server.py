@@ -1,7 +1,10 @@
 import asyncio
+import hashlib
+import hmac
 import ipaddress
 import os
 import socket
+from pathlib import Path
 from urllib.parse import urlparse
 
 from mcp.server.fastmcp import FastMCP
@@ -18,9 +21,10 @@ PORT = int(os.getenv("PORT", "10000"))
 mcp = FastMCP("Browser AI", stateless_http=True, json_response=True)
 _playwright = _browser = _context = _page = None
 _browser_lock = asyncio.Lock()
-_user_browsers = {}
-_user_browser_locks = {}
 MAX_BROWSER_DOWNLOAD_BYTES = 20 * 1024 * 1024
+MCP_WORKSPACE_ID = hmac.new(
+    os.getenv("BROWSER_AI_TOKEN", "").encode(), b"browser-ai-owner", hashlib.sha256
+).hexdigest()[:48]
 
 
 def validate_public_url(url: str) -> str:
@@ -125,121 +129,82 @@ async def browser_close() -> str:
         return "Браузерная сессия закрыта."
 
 
-async def _user_page(session_id: str):
-    global _playwright
-    state = _user_browsers.get(session_id)
-    if state and state["browser"].is_connected() and not state["page"].is_closed():
-        return state["page"]
-    if _playwright is None:
-        _playwright = await async_playwright().start()
-    browser = await _playwright.chromium.launch(headless=True)
-    context = await browser.new_context(
-        viewport={"width": 1365, "height": 900},
-        accept_downloads=True
-    )
-    await context.route("**/*", _guard_browser_route)
-    page = await context.new_page()
-    page.set_default_timeout(10000)
-    _user_browsers[session_id] = {"browser": browser, "context": context, "page": page}
-    return page
-
-
 def _get_session(request):
-    sid = _session(request)
-    if not sid:
-        return None
-    return sid
+    return _session(request)
 
 
 async def browser_open_ui(request: Request):
-    sid = _get_session(request)
-    if not sid:
+    if not _get_session(request):
         return JSONResponse({"error": "Требуется вход."}, status_code=401)
     try:
         data = await request.json()
         url = validate_public_url(str(data.get("url", "")))
-        lock = _user_browser_locks.setdefault(sid, asyncio.Lock())
-        async with lock:
-            page = await _user_page(sid)
+        async with _browser_lock:
+            page = await ensure_browser()
             response = await page.goto(url, wait_until="domcontentloaded", timeout=30000)
-            return JSONResponse({
-                "ok": True, "url": page.url, "title": await page.title(),
-                "status": response.status if response else None
-            })
+            return JSONResponse({"ok": True, "url": page.url, "title": await page.title(),
+                                 "status": response.status if response else None})
     except Exception as exc:
         return JSONResponse({"error": str(exc)[:500]}, status_code=400)
 
 
 async def browser_state_ui(request: Request):
-    sid = _get_session(request)
-    if not sid:
+    if not _get_session(request):
         return JSONResponse({"error": "Требуется вход."}, status_code=401)
-    state = _user_browsers.get(sid)
-    if not state or state["page"].is_closed():
+    if _page is None or _page.is_closed():
         return JSONResponse({"open": False})
-    try:
-        return JSONResponse({"open": True, "url": state["page"].url, "title": await state["page"].title()})
-    except Exception:
-        return JSONResponse({"open": False})
+    return JSONResponse({"open": True, "url": _page.url, "title": await _page.title()})
 
 
 async def browser_read_ui(request: Request):
-    sid = _get_session(request)
-    if not sid:
+    if not _get_session(request):
         return JSONResponse({"error": "Требуется вход."}, status_code=401)
-    state = _user_browsers.get(sid)
-    if not state or state["page"].is_closed():
-        return JSONResponse({"error": "Сначала открой сайт."}, status_code=400)
-    try:
-        text = await state["page"].locator("body").inner_text(timeout=10000)
-        return JSONResponse({"text": (text or "")[:20000]})
-    except Exception as exc:
-        return JSONResponse({"error": str(exc)[:500]}, status_code=400)
+    async with _browser_lock:
+        if _page is None or _page.is_closed():
+            return JSONResponse({"error": "Сначала открой сайт."}, status_code=400)
+        try:
+            text = await _page.locator("body").inner_text(timeout=10000)
+            return JSONResponse({"text": (text or "")[:20000]})
+        except Exception as exc:
+            return JSONResponse({"error": str(exc)[:500]}, status_code=400)
 
 
 async def browser_screenshot_ui(request: Request):
-    sid = _get_session(request)
-    if not sid:
+    if not _get_session(request):
         return JSONResponse({"error": "Требуется вход."}, status_code=401)
-    state = _user_browsers.get(sid)
-    if not state or state["page"].is_closed():
-        return JSONResponse({"error": "Сначала открой сайт."}, status_code=400)
-    try:
-        image = await state["page"].screenshot(type="png", full_page=False)
-        return Response(image, media_type="image/png", headers={"Cache-Control": "no-store"})
-    except Exception as exc:
-        return JSONResponse({"error": str(exc)[:500]}, status_code=400)
+    async with _browser_lock:
+        if _page is None or _page.is_closed():
+            return JSONResponse({"error": "Сначала открой сайт."}, status_code=400)
+        try:
+            image = await _page.screenshot(type="png", full_page=False)
+            return Response(image, media_type="image/png", headers={"Cache-Control": "no-store"})
+        except Exception as exc:
+            return JSONResponse({"error": str(exc)[:500]}, status_code=400)
 
 
 async def browser_fill_ui(request: Request):
-    sid = _get_session(request)
-    if not sid:
+    if not _get_session(request):
         return JSONResponse({"error": "Требуется вход."}, status_code=401)
-    state = _user_browsers.get(sid)
-    if not state or state["page"].is_closed():
-        return JSONResponse({"error": "Сначала открой сайт."}, status_code=400)
     try:
         data = await request.json()
         field, value = str(data.get("field", "")), str(data.get("value", ""))
         if not field or len(value) > 5000:
             raise ValueError("Укажи название поля; значение — максимум 5000 символов.")
-        page = state["page"]
-        for locator in (page.get_by_label(field, exact=True), page.get_by_placeholder(field, exact=True)):
-            if await locator.count():
-                await locator.first.fill(value)
-                return JSONResponse({"ok": True, "message": f"Поле «{field}» заполнено. Форма не отправлялась."})
+        async with _browser_lock:
+            if _page is None or _page.is_closed():
+                return JSONResponse({"error": "Сначала открой сайт."}, status_code=400)
+            for locator in (_page.get_by_label(field, exact=True), _page.get_by_placeholder(field, exact=True)):
+                if await locator.count():
+                    await locator.first.fill(value)
+                    return JSONResponse({"ok": True, "message": f"Поле «{field}» заполнено. Форма не отправлялась."})
         return JSONResponse({"error": f"Поле «{field}» не найдено."}, status_code=404)
     except Exception as exc:
         return JSONResponse({"error": str(exc)[:500]}, status_code=400)
 
 
 async def browser_click_ui(request: Request):
-    sid = _get_session(request)
-    if not sid:
+    if not _get_session(request):
         return JSONResponse({"error": "Требуется вход."}, status_code=401)
-    state = _user_browsers.get(sid)
-    if not state or state["page"].is_closed():
-        return JSONResponse({"error": "Сначала открой сайт."}, status_code=400)
     try:
         data = await request.json()
         text = str(data.get("text", ""))
@@ -247,22 +212,33 @@ async def browser_click_ui(request: Request):
             return JSONResponse({"error": "Действие не выполнено: требуется явное подтверждение."}, status_code=403)
         if not text or len(text) > 200:
             raise ValueError("Укажи точный текст элемента (до 200 символов).")
-        locator = state["page"].get_by_text(text, exact=True)
-        if not await locator.count():
-            return JSONResponse({"error": "Элемент не найден."}, status_code=404)
-        await locator.first.click()
+        async with _browser_lock:
+            if _page is None or _page.is_closed():
+                return JSONResponse({"error": "Сначала открой сайт."}, status_code=400)
+            locator = _page.get_by_text(text, exact=True)
+            if not await locator.count():
+                return JSONResponse({"error": "Элемент не найден."}, status_code=404)
+            await locator.first.click()
         return JSONResponse({"ok": True, "message": f"Нажат элемент «{text}»."})
     except Exception as exc:
         return JSONResponse({"error": str(exc)[:500]}, status_code=400)
 
 
+async def _save_browser_download(download, session_id: str):
+    name = Path(download.suggested_filename).name
+    target = _safe_file(session_id, name)
+    if target.exists():
+        raise ValueError("Файл с таким именем уже существует. Переименуй или удали его перед скачиванием.")
+    await download.save_as(str(target))
+    if target.stat().st_size > MAX_BROWSER_DOWNLOAD_BYTES:
+        target.unlink(missing_ok=True)
+        raise ValueError("Файл больше 20 МБ — скачивание отменено.")
+    return target
+
+
 async def browser_download_ui(request: Request):
-    sid = _get_session(request)
-    if not sid:
+    if not _get_session(request):
         return JSONResponse({"error": "Требуется вход."}, status_code=401)
-    state = _user_browsers.get(sid)
-    if not state or state["page"].is_closed():
-        return JSONResponse({"error": "Сначала открой сайт."}, status_code=400)
     try:
         data = await request.json()
         text = str(data.get("text", ""))
@@ -270,36 +246,73 @@ async def browser_download_ui(request: Request):
             return JSONResponse({"error": "Скачивание не начато: требуется явное подтверждение."}, status_code=403)
         if not text or len(text) > 200:
             raise ValueError("Укажи точный текст ссылки или кнопки скачивания.")
-        page = state["page"]
-        async with page.expect_download(timeout=20000) as download_info:
-            await page.get_by_text(text, exact=True).first.click()
-        download = await download_info.value
-        name = Path(download.suggested_filename).name
-        target = _safe_file(sid, name)
-        await download.save_as(str(target))
-        if target.stat().st_size > MAX_BROWSER_DOWNLOAD_BYTES:
-            target.unlink(missing_ok=True)
-            raise ValueError("Файл больше 20 МБ — скачивание отменено.")
+        async with _browser_lock:
+            if _page is None or _page.is_closed():
+                return JSONResponse({"error": "Сначала открой сайт."}, status_code=400)
+            async with _page.expect_download(timeout=20000) as info:
+                await _page.get_by_text(text, exact=True).first.click()
+            target = await _save_browser_download(await info.value, MCP_WORKSPACE_ID)
         return JSONResponse({"ok": True, "name": target.name, "size": target.stat().st_size})
     except Exception as exc:
         return JSONResponse({"error": str(exc)[:500]}, status_code=400)
 
 
 async def browser_close_ui(request: Request):
-    sid = _get_session(request)
-    if not sid:
+    global _playwright, _browser, _context, _page
+    if not _get_session(request):
         return JSONResponse({"error": "Требуется вход."}, status_code=401)
-    lock = _user_browser_locks.setdefault(sid, asyncio.Lock())
-    async with lock:
-        state = _user_browsers.pop(sid, None)
-        if state:
-            try:
-                await state["context"].close()
-                await state["browser"].close()
-            except Exception:
-                pass
+    async with _browser_lock:
+        if _context:
+            await _context.close()
+        if _browser:
+            await _browser.close()
+        if _playwright:
+            await _playwright.stop()
+        _playwright = _browser = _context = _page = None
     return JSONResponse({"ok": True})
 
+
+@mcp.tool()
+async def browser_download(text: str, confirmed: bool = False) -> str:
+    """Скачивает файл по точному тексту ссылки/кнопки только после подтверждения. Сохраняет его в общее рабочее пространство."""
+    if not confirmed:
+        return "Скачивание не начато. Сначала запроси явное подтверждение пользователя."
+    if not text or len(text) > 200:
+        return "Укажи точный текст ссылки или кнопки (до 200 символов)."
+    async with _browser_lock:
+        if _page is None or _page.is_closed():
+            return "Браузер не открыт. Сначала вызови browser_open."
+        try:
+            async with _page.expect_download(timeout=20000) as info:
+                await _page.get_by_text(text, exact=True).first.click()
+            target = await _save_browser_download(await info.value, MCP_WORKSPACE_ID)
+            return f"Файл сохранён в рабочее пространство: {target.name} ({target.stat().st_size} байт)."
+        except Exception as exc:
+            return f"Не удалось скачать файл: {str(exc)[:400]}"
+
+
+@mcp.tool()
+async def workspace_list_files() -> str:
+    """Показывает список файлов в общем рабочем пространстве."""
+    base = _workspace(MCP_WORKSPACE_ID)
+    items = sorted((p for p in base.iterdir() if p.is_file() and not p.is_symlink()), key=lambda p: p.name.lower())
+    if not items:
+        return "Рабочее пространство пока пустое."
+    return "\\n".join(f"{p.name} — {p.stat().st_size} байт" for p in items[:100])
+
+
+@mcp.tool()
+async def workspace_read_text_file(name: str) -> str:
+    """Читает текстовый файл из рабочего пространства. Бинарные документы будут поддержаны отдельным инструментом."""
+    try:
+        path = _safe_file(MCP_WORKSPACE_ID, name, {".txt", ".md", ".json", ".csv", ".py", ".html", ".css", ".js", ".xml", ".yaml", ".yml", ".log"})
+        if not path.is_file() or path.is_symlink():
+            return "Файл не найден."
+        if path.stat().st_size > 5 * 1024 * 1024:
+            return "Файл больше лимита чтения 5 МБ."
+        return path.read_text(encoding="utf-8")[:30000]
+    except Exception as exc:
+        return f"Не удалось прочитать файл: {str(exc)[:300]}"
 
 
 async def health(_request):
