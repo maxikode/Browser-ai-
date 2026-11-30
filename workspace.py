@@ -16,7 +16,8 @@ SECRET = os.getenv("BROWSER_AI_TOKEN", "").encode()
 ROOT = Path(os.getenv("WORKSPACE_ROOT", "/tmp/browser-ai-workspaces")).resolve()
 MAX_FILE_BYTES = 5 * 1024 * 1024
 MAX_FILES = 100
-ALLOWED_EXTENSIONS = {".txt", ".md", ".json", ".csv", ".py", ".html", ".css", ".js", ".xml", ".yaml", ".yml", ".log"}
+TEXT_EXTENSIONS = {".txt", ".md", ".json", ".csv", ".py", ".html", ".css", ".js", ".xml", ".yaml", ".yml", ".log"}
+DOWNLOAD_EXTENSIONS = TEXT_EXTENSIONS | {".pdf", ".docx", ".xlsx", ".pptx", ".png", ".jpg", ".jpeg", ".webp", ".mp4", ".zip"}
 COOKIE_NAME = "browser_ai_session"
 COOKIE_TTL = 60 * 60 * 24
 
@@ -48,13 +49,13 @@ def _workspace(session_id: str) -> Path:
     return path
 
 
-def _safe_file(session_id: str, name: str) -> Path:
+def _safe_file(session_id: str, name: str, allowed_extensions=DOWNLOAD_EXTENSIONS) -> Path:
     if not isinstance(name, str) or not name or len(name) > 180:
         raise ValueError("Некорректное имя файла.")
     pure = PurePosixPath(name)
     if pure.is_absolute() or len(pure.parts) != 1 or name in (".", "..") or "\\" in name:
         raise ValueError("Разрешены только имена файлов без папок.")
-    if Path(name).suffix.lower() not in ALLOWED_EXTENSIONS:
+    if Path(name).suffix.lower() not in allowed_extensions:
         raise ValueError("Тип файла пока не разрешён.")
     base = _workspace(session_id)
     target = (base / name).resolve()
@@ -74,7 +75,8 @@ APP_PAGE = """<!doctype html><html lang="ru"><meta charset="utf-8"><meta name="v
 <header class="top"><b>🖥️ Browser AI Workspace</b><button onclick="logout()">Выйти</button></header><main>
 <div class="panel"><h3>Рабочие файлы</h3><p class="muted">Файлы изолированы для этой сессии. Лимит одного файла — 5 МБ. Пока доступны безопасные текстовые форматы.</p><div class="row"><input id="newname" placeholder="например, notes.txt"><button onclick="createFile()">Создать файл</button><input id="upload" type="file" accept=".txt,.md,.json,.csv,.py,.html,.css,.js,.xml,.yaml,.yml,.log" style="display:none" onchange="uploadFile()"><button onclick="upload.click()">Загрузить файл</button></div><div id="files"></div></div>
 <div class="panel"><h3 id="editorTitle">Редактор</h3><textarea id="content" placeholder="Выбери файл или создай новый…"></textarea><div class="row"><button onclick="saveFile()">Сохранить</button><button onclick="downloadFile()">Скачать</button><button onclick="deleteFile()">Удалить</button></div><p id="status"></p></div>
-<div class="panel"><h3>Что дальше</h3><p class="muted">Это первый этап: веб-рабочее пространство и управление файлами. Браузер и изолированный запуск Python добавим отдельными этапами после проверки безопасности и ресурсов хостинга.</p></div></main>
+<div class="panel"><h3>🌐 Облачный браузер</h3><p class="muted">Открывай публичные сайты, читай страницы, делай снимки и скачивай поддерживаемые файлы в рабочее пространство. Заполнение формы не отправляет её. Нажатия и скачивания требуют отдельного подтверждения. Не вводи пароли и платёжные данные.</p><div class="row"><input id="browserUrl" placeholder="https://example.com"><button onclick="browserOpen()">Открыть сайт</button><button onclick="browserRefresh()">Обновить</button><button onclick="browserRead()">Прочитать страницу</button><button onclick="browserClose()">Закрыть браузер</button></div><p id="browserInfo" class="muted">Браузер не открыт.</p><img id="browserShot" alt="Снимок страницы" style="display:none;max-width:100%;border-radius:10px;margin-top:10px"><div class="row"><button onclick="browserScreenshot()">Сделать снимок</button><button onclick="browserFill()">Заполнить поле</button><button onclick="browserClick()">Нажать элемент…</button><button onclick="browserDownload()">Скачать файл…</button></div><pre id="browserText" style="white-space:pre-wrap;max-height:300px;overflow:auto;background:#111a2a;padding:12px;border-radius:8px"></pre></div>
+<div class="panel"><h3>Что важно знать</h3><p class="muted">Браузер работает в облаке Render. Сессии изолированы по входу в рабочее пространство, но пока не сохраняются после перезапуска сервиса. Файлы до 20 МБ можно скачивать в рабочее пространство; поддерживаются PDF, DOCX, XLSX, PPTX, изображения, MP4, ZIP и текстовые форматы. Это ранняя версия, поэтому не используй её для входа в аккаунты, платежей или конфиденциальных данных.</p></div></main>
 <script>
 let current=null;const $=id=>document.getElementById(id);async function api(url,opts={}){let r=await fetch(url,opts);if(r.status===401){location.href='/login';throw Error('Нужно войти снова.')}let d=await r.json().catch(()=>({}));if(!r.ok)throw Error(d.error||'Ошибка запроса');return d}
 function status(s){$('status').textContent=s}async function refresh(){let d=await api('/api/files');$('files').innerHTML='';for(let f of d.files){let el=document.createElement('div');el.className='file';let label=document.createElement('span');label.textContent=f.name+' · '+f.size+' байт';let b=document.createElement('button');b.textContent='Открыть';b.onclick=()=>openFile(f.name);el.append(label,b);$('files').append(el)}}
@@ -83,6 +85,15 @@ async function openFile(name){try{let d=await api('/api/files/'+encodeURICompone
 async function saveFile(){if(!current)return status('Сначала выбери файл.');try{await api('/api/files/'+encodeURIComponent(current),{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({content:$('content').value})});status('Сохранено.')}catch(e){status(e.message)}}
 async function deleteFile(){if(!current)return status('Сначала выбери файл.');if(!confirm('Удалить '+current+'?'))return;try{await api('/api/files/'+encodeURIComponent(current),{method:'DELETE'});current=null;$('content').value='';$('editorTitle').textContent='Редактор';await refresh();status('Файл удалён.')}catch(e){status(e.message)}}
 function downloadFile(){if(!current)return status('Сначала выбери файл.');location.href='/api/download/'+encodeURIComponent(current)}
+async function browserOpen(){try{let url=$('browserUrl').value.trim();let d=await api('/api/browser/open',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({url})});$('browserInfo').textContent=d.title+' · '+d.url+' · HTTP '+d.status;$('browserText').textContent='';$('browserShot').style.display='none'}catch(e){$('browserInfo').textContent=e.message}}
+async function browserRefresh(){try{let d=await api('/api/browser/state');if(!d.open)return $('browserInfo').textContent='Браузер не открыт.';await browserOpenCurrent(d.url)}catch(e){$('browserInfo').textContent=e.message}}
+async function browserOpenCurrent(url){$('browserUrl').value=url;return browserOpen()}
+async function browserRead(){try{let d=await api('/api/browser/read');$('browserText').textContent=d.text}catch(e){$('browserInfo').textContent=e.message}}
+function browserScreenshot(){let img=$('browserShot');img.src='/api/browser/screenshot?t='+Date.now();img.style.display='block';img.onerror=()=>{$('browserInfo').textContent='Не удалось получить снимок. Сначала открой сайт.'}}
+async function browserFill(){let field=prompt('Точная подпись или placeholder поля:');if(!field)return;let value=prompt('Что вписать?');if(value===null)return;try{let d=await api('/api/browser/fill',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({field,value})});$('browserInfo').textContent=d.message||d.error}catch(e){$('browserInfo').textContent=e.message}}
+async function browserClick(){let text=prompt('Точный текст элемента, который нужно нажать:');if(!text)return;if(!confirm('Подтвердить нажатие элемента «'+text+'»?'))return;try{let d=await api('/api/browser/click',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({text,confirmed:true})});$('browserInfo').textContent=d.message||d.error}catch(e){$('browserInfo').textContent=e.message}}
+async function browserDownload(){let text=prompt('Точный текст ссылки или кнопки скачивания:');if(!text)return;if(!confirm('Разрешить скачивание файла по элементу «'+text+'»?'))return;try{let d=await api('/api/browser/download',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({text,confirmed:true})});$('browserInfo').textContent=d.ok?'Файл сохранён: '+d.name+' ('+d.size+' байт)':d.error;await refresh()}catch(e){$('browserInfo').textContent=e.message}}
+async function browserClose(){try{await api('/api/browser/close',{method:'POST'});$('browserInfo').textContent='Браузер закрыт.';$('browserShot').style.display='none';$('browserText').textContent=''}catch(e){$('browserInfo').textContent=e.message}}
 async function uploadFile(){let f=$('upload').files[0];if(!f)return;let fd=new FormData();fd.append('file',f);try{await api('/api/upload',{method:'POST',body:fd});await refresh();await openFile(f.name);status('Файл загружен.')}catch(e){status(e.message)}$('upload').value=''}
 async function logout(){await fetch('/logout',{method:'POST'});location.href='/login'}refresh().catch(e=>status(e.message));
 </script></html>"""
@@ -134,7 +145,7 @@ async def create_file(request: Request):
         return _auth_error()
     try:
         data = await request.json()
-        path = _safe_file(sid, data.get("name", ""))
+        path = _safe_file(sid, data.get("name", ""), TEXT_EXTENSIONS)
         content = data.get("content", "")
         if not isinstance(content, str) or len(content.encode()) > MAX_FILE_BYTES:
             raise ValueError("Содержимое слишком большое.")
@@ -156,8 +167,10 @@ async def read_file(request: Request):
         path = _safe_file(sid, request.path_params["name"])
         if not path.is_file() or path.is_symlink():
             return JSONResponse({"error": "Файл не найден."}, status_code=404)
-        if path.stat().st_size > MAX_FILE_BYTES:
-            return JSONResponse({"error": "Файл превышает лимит."}, status_code=413)
+        if path.stat().st_size > 20 * 1024 * 1024:
+            return JSONResponse({"error": "Файл превышает лимит просмотра."}, status_code=413)
+        if path.suffix.lower() not in TEXT_EXTENSIONS:
+            return JSONResponse({"name": path.name, "binary": True, "size": path.stat().st_size})
         return JSONResponse({"name": path.name, "content": path.read_text(encoding="utf-8")})
     except (ValueError, OSError, UnicodeError) as exc:
         return JSONResponse({"error": str(exc)}, status_code=400)
@@ -168,7 +181,7 @@ async def update_file(request: Request):
     if not sid:
         return _auth_error()
     try:
-        path = _safe_file(sid, request.path_params["name"])
+        path = _safe_file(sid, request.path_params["name"], TEXT_EXTENSIONS)
         if not path.is_file() or path.is_symlink():
             return JSONResponse({"error": "Файл не найден."}, status_code=404)
         data = await request.json()
@@ -203,6 +216,8 @@ async def download_file(request: Request):
         path = _safe_file(sid, request.path_params["name"])
         if not path.is_file() or path.is_symlink():
             return JSONResponse({"error": "Файл не найден."}, status_code=404)
+        if path.stat().st_size > 20 * 1024 * 1024:
+            return JSONResponse({"error": "Файл превышает лимит скачивания (20 МБ)."}, status_code=413)
         return Response(path.read_bytes(), media_type="application/octet-stream", headers={"Content-Disposition": f'attachment; filename="{path.name}"'})
     except (ValueError, OSError) as exc:
         return JSONResponse({"error": str(exc)}, status_code=400)
@@ -225,7 +240,8 @@ async def upload_file(request: Request):
         data = await upload.read(MAX_FILE_BYTES + 1)
         if len(data) > MAX_FILE_BYTES:
             raise ValueError("Файл больше 5 МБ.")
-        data.decode("utf-8")
+        if path.suffix.lower() in TEXT_EXTENSIONS:
+            data.decode("utf-8")
         path.write_bytes(data)
         return JSONResponse({"ok": True})
     except (ValueError, OSError, UnicodeError) as exc:
