@@ -126,12 +126,11 @@ async def browser_close() -> str:
 
 
 async def _user_page(session_id: str):
+    global _playwright
     state = _user_browsers.get(session_id)
     if state and state["browser"].is_connected() and not state["page"].is_closed():
         return state["page"]
     if _playwright is None:
-        # Keep a single Playwright driver, but isolate each signed-in workspace in its own browser context.
-        global _playwright
         _playwright = await async_playwright().start()
     browser = await _playwright.chromium.launch(headless=True)
     context = await browser.new_context(
@@ -290,14 +289,15 @@ async def browser_close_ui(request: Request):
     sid = _get_session(request)
     if not sid:
         return JSONResponse({"error": "Требуется вход."}, status_code=401)
-    state = _user_browsers.pop(sid, None)
-    if state:
-        try:
-            await state["context"].close()
-            await state["browser"].close()
-        except Exception:
-            pass
-    _user_browser_locks.pop(sid, None)
+    lock = _user_browser_locks.setdefault(sid, asyncio.Lock())
+    async with lock:
+        state = _user_browsers.pop(sid, None)
+        if state:
+            try:
+                await state["context"].close()
+                await state["browser"].close()
+            except Exception:
+                pass
     return JSONResponse({"ok": True})
 
 
