@@ -141,13 +141,16 @@ async def _get_client(client_id: str):
 
     redirects = metadata.get("redirect_uris") if isinstance(metadata, dict) else None
     auth_methods = metadata.get("token_endpoint_auth_methods_supported", []) if isinstance(metadata, dict) else []
+    grants = metadata.get("grant_types", ["authorization_code"]) if isinstance(metadata, dict) else []
+    responses = metadata.get("response_types", ["code"]) if isinstance(metadata, dict) else []
     if (
         not isinstance(metadata, dict)
         or metadata.get("client_id") != client_id
         or not isinstance(redirects, list) or not redirects or len(redirects) > 10
         or any(not isinstance(uri, str) or not _valid_redirect(uri) for uri in redirects)
-        or not isinstance(auth_methods, list)
-        or "none" not in auth_methods
+        or not isinstance(auth_methods, list) or "none" not in auth_methods
+        or not isinstance(grants, list) or "authorization_code" not in grants
+        or not isinstance(responses, list) or "code" not in responses
     ):
         return None
 
@@ -381,18 +384,21 @@ async def token(request: Request):
             return _json_response({"error": "invalid_grant", "error_description": "Invalid PKCE verifier"}, 400, {"Cache-Control": "no-store"})
         with _lock:
             _prune()
-            record = _auth_codes.pop(code, None)
-        if not record or record["expires_at"] < int(time.time()):
-            return _json_response({"error": "invalid_grant"}, 400, {"Cache-Control": "no-store"})
-        expected_challenge = _b64(hashlib.sha256(verifier.encode()).digest())
-        if (
-            record["client_id"] != client_id
-            or record["redirect_uri"] != redirect_uri
-            or record["resource"] != RESOURCE
-            or resource != RESOURCE
-            or not hmac.compare_digest(record["challenge"], expected_challenge)
-        ):
-            return _json_response({"error": "invalid_grant"}, 400, {"Cache-Control": "no-store"})
+            record = _auth_codes.get(code)
+            if not record or record["expires_at"] < int(time.time()):
+                return _json_response({"error": "invalid_grant"}, 400, {"Cache-Control": "no-store"})
+            expected_challenge = _b64(hashlib.sha256(verifier.encode()).digest())
+            if (
+                record["client_id"] != client_id
+                or record["redirect_uri"] != redirect_uri
+                or record["resource"] != RESOURCE
+                or resource != RESOURCE
+                or not hmac.compare_digest(record["challenge"], expected_challenge)
+            ):
+                return _json_response({"error": "invalid_grant"}, 400, {"Cache-Control": "no-store"})
+            # Consume only after all binding checks succeed; a bad PKCE attempt
+            # must not be able to invalidate a legitimate authorization code.
+            _auth_codes.pop(code, None)
         now = int(time.time())
         access_token = _jwt_encode({
             "iss": ISSUER, "sub": "browser-ai-owner", "aud": RESOURCE,
