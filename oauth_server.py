@@ -143,6 +143,7 @@ async def protected_resource_metadata(request: Request):
         "resource": RESOURCE,
         "authorization_servers": [ISSUER],
         "scopes_supported": [SCOPE],
+        "bearer_methods_supported": ["header"],
         "resource_documentation": ISSUER,
     })
 
@@ -351,7 +352,7 @@ async def token(request: Request):
 class OAuthBearerAuthMiddleware:
     def __init__(self, app):
         self.app = app
-        self.metadata_url = ISSUER + "/.well-known/oauth-protected-resource"
+        self.metadata_url = ISSUER + "/.well-known/oauth-protected-resource/mcp"
 
     async def __call__(self, scope, receive, send):
         if scope.get("type") != "http" or not scope.get("path", "").startswith("/mcp"):
@@ -374,6 +375,7 @@ class OAuthBearerAuthMiddleware:
 
 def oauth_routes():
     return [
+        Route("/.well-known/oauth-protected-resource/mcp", protected_resource_metadata, methods=["GET"]),
         Route("/.well-known/oauth-protected-resource", protected_resource_metadata, methods=["GET"]),
         Route("/.well-known/oauth-authorization-server", authorization_server_metadata, methods=["GET"]),
         Route("/oauth/register", register_client, methods=["POST"]),
