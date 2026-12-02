@@ -26,7 +26,7 @@ from starlette.routing import Route
 from workspace import _session
 
 ISSUER = os.getenv("BROWSER_AI_ISSUER", "https://browser-ai.onrender.com").rstrip("/")
-RESOURCE = os.getenv("BROWSER_AI_RESOURCE", ISSUER + "/mcp")
+RESOURCE = os.getenv("BROWSER_AI_RESOURCE", ISSUER)
 TOKEN_SECRET = hmac.new(
     os.getenv("BROWSER_AI_TOKEN", "").encode(),
     b"browser-ai-oauth-access-token-v1",
@@ -189,6 +189,9 @@ def validate_access_token(token: str) -> bool:
             and isinstance(claims.get("exp"), int)
             and claims["exp"] > now
             and claims.get("scope") == SCOPE
+            and claims.get("resource") == RESOURCE
+            and isinstance(claims.get("nbf"), int)
+            and claims["nbf"] <= now
             and claims.get("sub") == "browser-ai-owner"
         )
     except (ValueError, TypeError, KeyError, json.JSONDecodeError):
@@ -393,8 +396,8 @@ async def token(request: Request):
         now = int(time.time())
         access_token = _jwt_encode({
             "iss": ISSUER, "sub": "browser-ai-owner", "aud": RESOURCE,
-            "iat": now, "exp": now + ACCESS_TTL, "jti": secrets.token_urlsafe(16),
-            "scope": SCOPE,
+            "iat": now, "nbf": now, "exp": now + ACCESS_TTL, "jti": secrets.token_urlsafe(16),
+            "scope": SCOPE, "resource": RESOURCE,
         })
         return _json_response({
             "access_token": access_token,
