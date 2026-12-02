@@ -16,6 +16,7 @@ from starlette.routing import Mount, Route
 import uvicorn
 
 from workspace import workspace_routes, _session, _workspace, _safe_file
+from oauth_server import OAuthBearerAuthMiddleware, oauth_routes
 
 PORT = int(os.getenv("PORT", "10000"))
 mcp = FastMCP("Browser AI", stateless_http=True, json_response=True)
@@ -319,19 +320,6 @@ async def health(_request):
     return JSONResponse({"status": "ok", "service": "browser-ai"})
 
 
-class BearerAuthMiddleware:
-    def __init__(self, app, token):
-        self.app, self.token = app, token.encode()
-
-    async def __call__(self, scope, receive, send):
-        path = scope.get("path", "")
-        if scope["type"] != "http" or path == "/health" or not path.startswith("/mcp"):
-            return await self.app(scope, receive, send)
-        auth = dict(scope.get("headers", [])).get(b"authorization", b"")
-        if not self.token or auth != b"Bearer " + self.token:
-            return await JSONResponse({"error": "Unauthorized"}, status_code=401)(scope, receive, send)
-        await self.app(scope, receive, send)
-
 
 def create_app():
     token = os.getenv("BROWSER_AI_TOKEN", "").strip()
@@ -339,6 +327,7 @@ def create_app():
         raise RuntimeError("BROWSER_AI_TOKEN обязателен (минимум 32 символа).")
     app = Starlette(routes=[
         Route("/health", health, methods=["GET"]),
+        *oauth_routes(),
         Route("/api/browser/open", browser_open_ui, methods=["POST"]),
         Route("/api/browser/state", browser_state_ui, methods=["GET"]),
         Route("/api/browser/read", browser_read_ui, methods=["GET"]),
@@ -350,7 +339,7 @@ def create_app():
         *workspace_routes(),
         Mount("/mcp", app=mcp.streamable_http_app()),
     ])
-    app.add_middleware(BearerAuthMiddleware, token=token)
+    app.add_middleware(OAuthBearerAuthMiddleware)
     return app
 
 
