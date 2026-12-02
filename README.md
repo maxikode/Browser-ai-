@@ -4,7 +4,7 @@
 
 ## Что реализовано
 
-- MCP endpoint `/mcp` (Streamable HTTP) с собственной OAuth 2.1 авторизацией: Authorization Code + обязательный PKCE S256, Resource Indicators, Protected Resource Metadata, Authorization Server Metadata и Dynamic Client Registration.
+- MCP endpoint `/mcp` (Streamable HTTP) с собственной OAuth 2.1 авторизацией: Authorization Code + обязательный PKCE S256, Resource Indicators, Protected Resource Metadata, Authorization Server Metadata, CIMD и Dynamic Client Registration как fallback.
 - Playwright/Chromium: открыть публичный сайт, прочитать видимый текст, заполнить поле, нажать элемент после явного подтверждения.
 - Скачивание файла по точному тексту ссылки/кнопки после подтверждения.
 - MCP-инструменты `browser_open`, `browser_read`, `browser_fill`, `browser_click`, `browser_download`, `browser_close`, `workspace_list_files`, `workspace_read_text_file`.
@@ -29,14 +29,14 @@
 
 ## OAuth 2.1
 
-- Discovery protected resource: `/.well-known/oauth-protected-resource/mcp`.
+- Discovery protected resource: `/.well-known/oauth-protected-resource/mcp`; canonical resource ID по умолчанию — `https://browser-ai.onrender.com`.
 - Discovery authorization server: `/.well-known/oauth-authorization-server`.
-- Dynamic Client Registration: `/oauth/register` (только public clients, callback HTTPS на разрешённом домене ChatGPT).
+- Client registration: приоритетный CIMD (`https://chatgpt.com/oauth/client.json` или callback-specific document); DCR `/oauth/register` остаётся fallback. Разрешены только public clients с методом `none` и HTTPS callback ChatGPT.
 - Authorization: `/oauth/authorize`; Token: `/oauth/token`.
 - Поддерживается Authorization Code + PKCE S256, одноразовые коды, проверка redirect URI, client_id, resource и audience.
 - При первом согласии владелец подтверждает доступ секретом `BROWSER_AI_TOKEN`; секрет не передаётся MCP-клиенту.
 - Access-токены действуют 1 час. Секрет подписи выводится из `BROWSER_AI_TOKEN` и не хранится в GitHub.
-- Список динамически зарегистрированных клиентов хранится в `/tmp/browser-ai-oauth`. На бесплатном Render это временное хранилище: после перезапуска клиента может потребоваться зарегистрировать заново.
+- Список DCR-клиентов хранится в `/tmp/browser-ai-oauth`. На бесплатном Render это временное хранилище: после перезапуска клиент может зарегистрироваться заново. CIMD не требует локального хранения регистрации.
 - Эта реализация — минимальный собственный OAuth Authorization Server; перед production-использованием необходимы интеграционные тесты полного OAuth flow и проверка callback URL по актуальным требованиям клиента.
 
 ## Подключение к ChatGPT
@@ -48,7 +48,7 @@
 Обязательная:
 - `BROWSER_AI_TOKEN` — случайный секрет не короче 32 символов. Используется для входа в веб-интерфейс и подтверждения OAuth-согласия.
 - `BROWSER_AI_ISSUER` — необязательно; публичный HTTPS issuer, по умолчанию `https://browser-ai.onrender.com`.
-- `BROWSER_AI_RESOURCE` — необязательно; идентификатор MCP-ресурса, по умолчанию `https://browser-ai.onrender.com/mcp`.
+- `BROWSER_AI_RESOURCE` — необязательно; canonical resource identifier из Protected Resource Metadata, по умолчанию `https://browser-ai.onrender.com`.
 - `OAUTH_STORE_DIR` — необязательно; каталог динамических OAuth-клиентов, по умолчанию `/tmp/browser-ai-oauth`.
 
 Необязательная:
