@@ -8,14 +8,18 @@ owner credential entered only on the HTTPS authorization page.
 import base64
 import hashlib
 import hmac
+import ipaddress
 import json
 import os
 import re
 import secrets
+import socket
 import threading
 import time
 from pathlib import Path
-from urllib.parse import urlencode, urlparse, urlunparse
+from urllib.parse import urlencode, urlparse
+
+import httpx
 
 from starlette.requests import Request
 from starlette.responses import HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse
@@ -40,6 +44,9 @@ _lock = threading.RLock()
 _clients_cache = None
 _auth_transactions = {}
 _auth_codes = {}
+_cimd_cache = {}
+CIMD_CACHE_TTL = 300
+MAX_CIMD_BYTES = 32768
 
 
 def _b64(data: bytes) -> str:
@@ -104,6 +111,58 @@ def _prune():
             _auth_codes.pop(key, None)
 
 
+async def _get_client(client_id: str):
+    """Resolve either a DCR client_id or a Client ID Metadata Document URL (CIMD)."""
+    local = _load_clients().get(client_id)
+    if local:
+        return local
+    cached = _cimd_cache.get(client_id)
+    now = int(time.time())
+    if cached and cached[0] > now:
+        return cached[1]
+
+    parsed = urlparse(client_id)
+    if (
+        parsed.scheme != "https" or not parsed.hostname or not parsed.path
+        or parsed.username or parsed.password or parsed.query or parsed.fragment
+    ):
+        return None
+    host = parsed.hostname.lower().rstrip(".")
+    if host in {"localhost"} or host.endswith((".localhost", ".local", ".internal")):
+        return None
+    try:
+        addresses = {item[4][0] for item in socket.getaddrinfo(host, 443, type=socket.SOCK_STREAM)}
+        if not addresses or any(not ipaddress.ip_address(addr).is_global for addr in addresses):
+            return None
+        async with httpx.AsyncClient(timeout=5.0, follow_redirects=False, trust_env=False) as client:
+            response = await client.get(client_id, headers={"Accept": "application/json"})
+        if response.status_code != 200 or len(response.content) > MAX_CIMD_BYTES:
+            return None
+        metadata = response.json()
+    except Exception:
+        return None
+
+    redirects = metadata.get("redirect_uris")
+    if (
+        not isinstance(metadata, dict)
+        or metadata.get("client_id") != client_id
+        or not isinstance(redirects, list) or not redirects or len(redirects) > 10
+        or any(not isinstance(uri, str) or not _valid_redirect(uri) for uri in redirects)
+        or metadata.get("grant_types") != ["authorization_code"]
+        or metadata.get("response_types") != ["code"]
+        or metadata.get("token_endpoint_auth_method") != "none"
+    ):
+        return None
+    client = {
+        "redirect_uris": redirects,
+        "client_name": str(metadata.get("client_name", "MCP client"))[:100],
+        "created_at": now,
+        "cimd": True,
+    }
+    _cimd_cache[client_id] = (now + CIMD_CACHE_TTL, client)
+    return client
+
+
 def _jwt_encode(claims: dict) -> str:
     header = _b64(json.dumps({"alg": "HS256", "typ": "JWT"}, separators=(",", ":")).encode())
     payload = _b64(json.dumps(claims, separators=(",", ":")).encode())
@@ -160,7 +219,7 @@ async def authorization_server_metadata(request: Request):
         "code_challenge_methods_supported": ["S256"],
         "scopes_supported": [SCOPE],
         "authorization_response_iss_parameter_supported": True,
-        "client_id_metadata_document_supported": False,
+        "client_id_metadata_document_supported": True,
     })
 
 
@@ -255,7 +314,7 @@ async def authorize(request: Request):
             or not _valid_redirect(redirect_uri)
         ):
             return _error_page("Запрос OAuth некорректен. Проверь адрес сервера и параметры PKCE/resource.")
-        client = _load_clients().get(client_id)
+        client = await _get_client(client_id)
         if not client or redirect_uri not in client["redirect_uris"]:
             return _error_page("OAuth-клиент не зарегистрирован или адрес возврата не разрешён.", 401)
         if params.get("scope") not in (None, "", SCOPE):
@@ -314,7 +373,7 @@ async def token(request: Request):
         redirect_uri = str(form.get("redirect_uri", ""))
         verifier = str(form.get("code_verifier", ""))
         resource = str(form.get("resource", ""))
-        client = _load_clients().get(client_id)
+        client = await _get_client(client_id)
         if not client or not _valid_redirect(redirect_uri) or redirect_uri not in client["redirect_uris"]:
             return _json_response({"error": "invalid_client"}, 401, {"Cache-Control": "no-store"})
         if not re.fullmatch(r"[A-Za-z0-9._~-]{43,128}", verifier):
