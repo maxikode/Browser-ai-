@@ -121,7 +121,7 @@ async def _get_client(client_id: str):
     # This deliberately rejects arbitrary client_id URLs to avoid SSRF.
     if not (
         client_id == CIMD_CLIENT_ID
-        or re.fullmatch(r"https://chatgpt\\.com/oauth/[A-Za-z0-9_-]{1,128}/client\\.json", client_id)
+        or re.fullmatch(r"https://chatgpt\.com/oauth/(?:[A-Za-z0-9_-]{1,128}/)?client\.json", client_id)
     ):
         return None
 
