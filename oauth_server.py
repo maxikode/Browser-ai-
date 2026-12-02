@@ -26,7 +26,7 @@ from starlette.routing import Route
 from workspace import _session
 
 ISSUER = os.getenv("BROWSER_AI_ISSUER", "https://browser-ai.onrender.com").rstrip("/")
-RESOURCE = os.getenv("BROWSER_AI_RESOURCE", ISSUER + "/mcp")
+RESOURCE = os.getenv("BROWSER_AI_RESOURCE", ISSUER)
 TOKEN_SECRET = hmac.new(
     os.getenv("BROWSER_AI_TOKEN", "").encode(),
     b"browser-ai-oauth-access-token-v1",
@@ -410,27 +410,75 @@ async def token(request: Request):
 
 
 class OAuthBearerAuthMiddleware:
+    """Mixed-mode MCP auth: discovery/listing is public; every tool call needs OAuth."""
+
     def __init__(self, app):
         self.app = app
-        self.metadata_url = ISSUER + "/.well-known/oauth-protected-resource/mcp"
+        self.metadata_url = ISSUER + "/.well-known/oauth-protected-resource"
 
     async def __call__(self, scope, receive, send):
-        if scope.get("type") != "http" or not scope.get("path", "").startswith("/mcp"):
+        if (
+            scope.get("type") != "http"
+            or not scope.get("path", "").startswith("/mcp")
+            or scope.get("method") != "POST"
+        ):
             return await self.app(scope, receive, send)
+
+        chunks = []
+        more_body = True
+        while more_body:
+            message = await receive()
+            if message["type"] == "http.disconnect":
+                return
+            chunks.append(message.get("body", b""))
+            more_body = message.get("more_body", False)
+        body = b"".join(chunks)
+
+        async def replay_receive():
+            nonlocal body
+            if body is not None:
+                current, body = body, None
+                return {"type": "http.request", "body": current, "more_body": False}
+            return await receive()
+
+        try:
+            payload = json.loads(body)
+        except (ValueError, UnicodeDecodeError):
+            return await self.app(scope, replay_receive, send)
+
+        is_tool_call = (
+            isinstance(payload, dict)
+            and payload.get("jsonrpc") == "2.0"
+            and payload.get("method") == "tools/call"
+        )
+        if not is_tool_call:
+            return await self.app(scope, replay_receive, send)
+
         headers = dict(scope.get("headers", []))
         auth = headers.get(b"authorization", b"").decode("latin1")
         token_value = auth[7:].strip() if auth.lower().startswith("bearer ") else ""
-        if not validate_access_token(token_value):
-            response = JSONResponse(
-                {"error": "Unauthorized", "message": "Valid OAuth 2.1 access token required."},
-                status_code=401,
-                headers={
-                    "WWW-Authenticate": f'Bearer resource_metadata="{self.metadata_url}", scope="{SCOPE}"',
-                    "Cache-Control": "no-store",
-                },
-            )
-            return await response(scope, receive, send)
-        await self.app(scope, receive, send)
+        if validate_access_token(token_value):
+            return await self.app(scope, replay_receive, send)
+
+        request_id = payload.get("id")
+        if request_id is None:
+            return await JSONResponse({}, status_code=202)(scope, receive, send)
+
+        challenge = (
+            f'Bearer resource_metadata="{self.metadata_url}", '
+            'error="invalid_token", error_description="Browser AI login is required."'
+        )
+        result = {
+            "content": [{"type": "text", "text": "Authentication required. Connect your Browser AI account to continue."}],
+            "_meta": {"mcp/www_authenticate": [challenge]},
+            "isError": True,
+        }
+        response = JSONResponse(
+            {"jsonrpc": "2.0", "id": request_id, "result": result},
+            status_code=200,
+            headers={"Cache-Control": "no-store"},
+        )
+        return await response(scope, receive, send)
 
 
 def oauth_routes():
