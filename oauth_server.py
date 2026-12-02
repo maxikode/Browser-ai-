@@ -13,6 +13,7 @@ import os
 import re
 import secrets
 import threading
+import httpx
 import time
 from pathlib import Path
 from urllib.parse import urlencode, urlparse
@@ -41,6 +42,10 @@ _lock = threading.RLock()
 _clients_cache = None
 _auth_transactions = {}
 _auth_codes = {}
+_cimd_cache = {}
+CIMD_CLIENT_ID = "https://chatgpt.com/oauth/client.json"
+CIMD_CACHE_TTL = 300
+MAX_CIMD_BYTES = 32768
 
 
 def _b64(data: bytes) -> str:
@@ -106,6 +111,56 @@ def _prune():
 
 
 
+async def _get_client(client_id: str):
+    """Resolve a registered DCR client or ChatGPT's stable CIMD identity."""
+    local = _load_clients().get(client_id)
+    if local:
+        return local
+
+    # Only fetch OpenAI's documented, fixed ChatGPT client metadata URLs.
+    # This deliberately rejects arbitrary client_id URLs to avoid SSRF.
+    if not (
+        client_id == CIMD_CLIENT_ID
+        or re.fullmatch(r"https://chatgpt\\.com/oauth/[A-Za-z0-9_-]{1,128}/client\\.json", client_id)
+    ):
+        return None
+
+    cached = _cimd_cache.get(client_id)
+    now = int(time.time())
+    if cached and cached[0] > now:
+        return cached[1]
+
+    try:
+        async with httpx.AsyncClient(timeout=5.0, follow_redirects=False, trust_env=False) as client:
+            response = await client.get(client_id, headers={"Accept": "application/json"})
+        if response.status_code != 200 or len(response.content) > MAX_CIMD_BYTES:
+            return None
+        metadata = response.json()
+    except Exception:
+        return None
+
+    redirects = metadata.get("redirect_uris") if isinstance(metadata, dict) else None
+    auth_methods = metadata.get("token_endpoint_auth_methods_supported", []) if isinstance(metadata, dict) else []
+    if (
+        not isinstance(metadata, dict)
+        or metadata.get("client_id") != client_id
+        or not isinstance(redirects, list) or not redirects or len(redirects) > 10
+        or any(not isinstance(uri, str) or not _valid_redirect(uri) for uri in redirects)
+        or not isinstance(auth_methods, list)
+        or "none" not in auth_methods
+    ):
+        return None
+
+    resolved = {
+        "redirect_uris": redirects,
+        "client_name": str(metadata.get("client_name", "ChatGPT"))[:100],
+        "created_at": now,
+        "cimd": True,
+    }
+    _cimd_cache[client_id] = (now + CIMD_CACHE_TTL, resolved)
+    return resolved
+
+
 def _jwt_encode(claims: dict) -> str:
     header = _b64(json.dumps({"alg": "HS256", "typ": "JWT"}, separators=(",", ":")).encode())
     payload = _b64(json.dumps(claims, separators=(",", ":")).encode())
@@ -162,7 +217,7 @@ async def authorization_server_metadata(request: Request):
         "code_challenge_methods_supported": ["S256"],
         "scopes_supported": [SCOPE],
         "authorization_response_iss_parameter_supported": True,
-        "client_id_metadata_document_supported": False,
+        "client_id_metadata_document_supported": True,
     })
 
 
@@ -257,7 +312,7 @@ async def authorize(request: Request):
             or not _valid_redirect(redirect_uri)
         ):
             return _error_page("Запрос OAuth некорректен. Проверь адрес сервера и параметры PKCE/resource.")
-        client = _load_clients().get(client_id)
+        client = await _get_client(client_id)
         if not client or redirect_uri not in client["redirect_uris"]:
             return _error_page("OAuth-клиент не зарегистрирован или адрес возврата не разрешён.", 401)
         if params.get("scope") not in (None, "", SCOPE):
