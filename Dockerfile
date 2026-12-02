@@ -3,6 +3,6 @@ ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 PLAYWRIGHT_BROWSERS_PATH=/ms-pl
 WORKDIR /app
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
-COPY server.py workspace.py .
+COPY server.py workspace.py app_server.py mcp_app.py .
 EXPOSE 10000
-CMD ["python", "server.py"]
+CMD ["python", "app_server.py"]
