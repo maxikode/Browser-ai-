@@ -371,7 +371,7 @@ async def token(request: Request):
         redirect_uri = str(form.get("redirect_uri", ""))
         verifier = str(form.get("code_verifier", ""))
         resource = str(form.get("resource", ""))
-        client = _load_clients().get(client_id)
+        client = await _get_client(client_id)
         if not client or not _valid_redirect(redirect_uri) or redirect_uri not in client["redirect_uris"]:
             return _json_response({"error": "invalid_client"}, 401, {"Cache-Control": "no-store"})
         if not re.fullmatch(r"[A-Za-z0-9._~-]{43,128}", verifier):
