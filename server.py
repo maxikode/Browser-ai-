@@ -7,7 +7,7 @@ import socket
 from pathlib import Path
 from urllib.parse import urlparse
 
-from mcp.server.fastmcp import FastMCP
+from mcp.server.mcpserver import MCPServer
 from playwright.async_api import async_playwright
 from starlette.applications import Starlette
 from starlette.requests import Request
@@ -18,7 +18,7 @@ import uvicorn
 from workspace import workspace_routes, _session, _workspace, _safe_file
 
 PORT = int(os.getenv("PORT", "10000"))
-mcp = FastMCP("Browser AI", stateless_http=True, json_response=True)
+mcp = MCPServer("Browser AI legacy")
 _playwright = _browser = _context = _page = None
 _browser_lock = asyncio.Lock()
 MAX_BROWSER_DOWNLOAD_BYTES = 20 * 1024 * 1024
