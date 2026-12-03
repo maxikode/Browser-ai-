@@ -48,7 +48,7 @@
 Обязательная:
 - `BROWSER_AI_TOKEN` — случайный секрет не короче 32 символов. Используется для входа в веб-интерфейс и подтверждения OAuth-согласия.
 - `BROWSER_AI_ISSUER` — необязательно; публичный HTTPS issuer, по умолчанию `https://browser-ai.onrender.com/mcp`.
-- `BROWSER_AI_RESOURCE` — необязательно; canonical resource identifier из Protected Resource Metadata, по умолчанию `https://browser-ai.onrender.com`.
+- `BROWSER_AI_RESOURCE` — необязательно; canonical resource identifier из Protected Resource Metadata, по умолчанию `https://browser-ai.onrender.com/mcp`.
 - `OAUTH_STORE_DIR` — необязательно; каталог динамических OAuth-клиентов, по умолчанию `/tmp/browser-ai-oauth`.
 
 Необязательная:
