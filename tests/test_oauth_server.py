@@ -191,6 +191,7 @@ def test_tools_list_exposes_oauth_security_scheme(client, monkeypatch, tmp_path)
     _configure(monkeypatch, tmp_path)
     response = client.post(
         "/mcp",
+        headers={"Accept": "application/json, text/event-stream"},
         json={"jsonrpc": "2.0", "id": 3, "method": "tools/list"},
     )
     assert response.status_code == 200
@@ -212,7 +213,10 @@ def test_oauth_access_token_authorizes_mcp_tool_call(client, monkeypatch, tmp_pa
 
     tool_response = client.post(
         "/mcp",
-        headers={"Authorization": f"Bearer {access_token}"},
+        headers={
+            "Authorization": f"Bearer {access_token}",
+            "Accept": "application/json, text/event-stream",
+        },
         json={
             "jsonrpc": "2.0",
             "id": 4,
