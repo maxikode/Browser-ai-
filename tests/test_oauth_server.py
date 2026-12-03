@@ -44,8 +44,8 @@ def _authorize(client, client_id, verifier):
         follow_redirects=False,
     )
     assert response.status_code == 200
-    txn = re.search(r'name="transaction_id" value="([^"]+)"', response.text).group(1)
-    csrf = re.search(r'name="csrf" value="([^"]+)"', response.text).group(1)
+    txn = re.search(r"""name=['"]transaction_id['"] value=['"]([^'"]+)['"]""", response.text).group(1)
+    csrf = re.search(r"""name=['"]csrf['"] value=['"]([^'"]+)['"]""", response.text).group(1)
     response = client.post(
         "/oauth/authorize",
         data={
