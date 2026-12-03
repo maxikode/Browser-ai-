@@ -25,7 +25,7 @@ def _configure(monkeypatch, tmp_path):
 
 
 REDIRECT = "https://chatgpt.com/connector_platform_oauth_redirect"
-RESOURCE = oauth.ISSUER
+RESOURCE = oauth.RESOURCE
 
 
 def _make_client(client):
@@ -161,17 +161,13 @@ def test_mcp_batch_tool_call_requires_oauth(monkeypatch, tmp_path):
             },
         ],
     )
-    assert response.status_code == 200
-    assert response.json()["id"] == 2
-    assert response.json()["result"]["isError"] is True
+    assert response.status_code == 401
+    assert "WWW-Authenticate" in response.headers
+    assert "resource_metadata=" in response.headers["WWW-Authenticate"]
 
 
 def test_mcp_tool_call_returns_oauth_challenge_without_token(monkeypatch, tmp_path):
-    monkeypatch.setenv("BROWSER_AI_TOKEN", "test-owner-secret-for-oauth-tests")
-    monkeypatch.setenv("OAUTH_STORE_DIR", str(tmp_path))
-    monkeypatch.setattr(oauth, "STORE_DIR", tmp_path)
-    monkeypatch.setattr(oauth, "CLIENTS_FILE", tmp_path / "clients.json")
-    monkeypatch.setattr(oauth, "_clients_cache", None)
+    _configure(monkeypatch, tmp_path)
     client = TestClient(create_app())
     response = client.post(
         "/mcp",
