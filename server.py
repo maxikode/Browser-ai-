@@ -21,7 +21,14 @@ from workspace import workspace_routes, _session, _workspace, _safe_file
 from oauth_server import OAuthBearerAuthMiddleware, oauth_routes
 
 PORT = int(os.getenv("PORT", "10000"))
-mcp = FastMCP("Browser AI", stateless_http=True, json_response=True)
+mcp = FastMCP(
+    "Browser AI",
+    stateless_http=True,
+    json_response=True,
+    transport_security=TransportSecuritySettings(
+        allowed_hosts=["browser-ai.onrender.com", "browser-ai.onrender.com:*"]
+    ),
+)
 _playwright = _browser = _context = _page = None
 _browser_lock = asyncio.Lock()
 MAX_BROWSER_DOWNLOAD_BYTES = 20 * 1024 * 1024
@@ -324,11 +331,7 @@ async def health(_request):
 
 # The MCP transport has its own /mcp route. Mounting at "/" keeps the public
 # endpoint exactly /mcp rather than accidentally nesting it at /mcp/mcp.
-MCP_APP = mcp.streamable_http_app(
-    transport_security=TransportSecuritySettings(
-        allowed_hosts=["browser-ai.onrender.com", "browser-ai.onrender.com:*"]
-    )
-)
+MCP_APP = mcp.streamable_http_app()
 
 
 @asynccontextmanager
