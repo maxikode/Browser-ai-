@@ -81,25 +81,25 @@ def _authorize(client, client_id, verifier):
 
 def test_discovery_metadata_and_health(monkeypatch, tmp_path):
     _configure(monkeypatch, tmp_path)
-    client = TestClient(create_app())
-    protected = client.get("/.well-known/oauth-protected-resource")
-    authorization = client.get("/.well-known/oauth-authorization-server")
-    assert protected.status_code == 200
-    assert protected.json()["resource"] == RESOURCE
-    assert protected.json()["authorization_servers"] == [oauth.ISSUER]
-    assert authorization.status_code == 200
-    assert authorization.json()["issuer"] == oauth.ISSUER
-    assert authorization.json()["code_challenge_methods_supported"] == ["S256"]
-    assert authorization.json()["client_id_metadata_document_supported"] is True
-    assert client.get("/health").json()["status"] == "ok"
+    with TestClient(create_app(), base_url="https://browser-ai.onrender.com") as client:
+        protected = client.get("/.well-known/oauth-protected-resource")
+        authorization = client.get("/.well-known/oauth-authorization-server")
+        assert protected.status_code == 200
+        assert protected.json()["resource"] == RESOURCE
+        assert protected.json()["authorization_servers"] == [oauth.ISSUER]
+        assert authorization.status_code == 200
+        assert authorization.json()["issuer"] == oauth.ISSUER
+        assert authorization.json()["code_challenge_methods_supported"] == ["S256"]
+        assert authorization.json()["client_id_metadata_document_supported"] is True
+        assert client.get("/health").json()["status"] == "ok"
 
 
 def test_authorization_code_pkce_and_single_use(monkeypatch, tmp_path):
     _configure(monkeypatch, tmp_path)
-    client = TestClient(create_app())
-    client_id = _make_client(client)
-    verifier = "test-verifier-0123456789012345678901234567890123456789"
-    code = _authorize(client, client_id, verifier)
+    with TestClient(create_app(), base_url="https://browser-ai.onrender.com") as client:
+        client_id = _make_client(client)
+        verifier = "test-verifier-0123456789012345678901234567890123456789"
+        code = _authorize(client, client_id, verifier)
 
     bad = client.post(
         "/oauth/token",
@@ -148,76 +148,76 @@ def test_authorization_code_pkce_and_single_use(monkeypatch, tmp_path):
 
 def test_mcp_batch_tool_call_requires_oauth(monkeypatch, tmp_path):
     _configure(monkeypatch, tmp_path)
-    client = TestClient(create_app())
-    response = client.post(
-        "/mcp",
-        json=[
-            {"jsonrpc": "2.0", "id": 1, "method": "ping"},
-            {
-                "jsonrpc": "2.0",
-                "id": 2,
-                "method": "tools/call",
-                "params": {"name": "browser_read", "arguments": {}},
-            },
-        ],
-    )
-    assert response.status_code == 401
-    assert "WWW-Authenticate" in response.headers
-    assert "resource_metadata=" in response.headers["WWW-Authenticate"]
+    with TestClient(create_app(), base_url="https://browser-ai.onrender.com") as client:
+        response = client.post(
+            "/mcp",
+            json=[
+                {"jsonrpc": "2.0", "id": 1, "method": "ping"},
+                {
+                    "jsonrpc": "2.0",
+                    "id": 2,
+                    "method": "tools/call",
+                    "params": {"name": "browser_read", "arguments": {}},
+                },
+            ],
+        )
+        assert response.status_code == 401
+        assert "WWW-Authenticate" in response.headers
+        assert "resource_metadata=" in response.headers["WWW-Authenticate"]
 
 
 def test_mcp_tool_call_returns_oauth_challenge_without_token(monkeypatch, tmp_path):
     _configure(monkeypatch, tmp_path)
-    client = TestClient(create_app())
-    response = client.post(
-        "/mcp",
-        json={
-            "jsonrpc": "2.0",
-            "id": 9,
-            "method": "tools/call",
-            "params": {"name": "browser_read", "arguments": {}},
-        },
-    )
-    assert response.status_code == 200
-    result = response.json()["result"]
-    assert result["isError"] is True
-    assert "mcp/www_authenticate" in result["_meta"]
-    assert "resource_metadata=" in result["_meta"]["mcp/www_authenticate"][0]
+    with TestClient(create_app(), base_url="https://browser-ai.onrender.com") as client:
+        response = client.post(
+            "/mcp",
+            json={
+                "jsonrpc": "2.0",
+                "id": 9,
+                "method": "tools/call",
+                "params": {"name": "browser_read", "arguments": {}},
+            },
+        )
+        assert response.status_code == 200
+        result = response.json()["result"]
+        assert result["isError"] is True
+        assert "mcp/www_authenticate" in result["_meta"]
+        assert "resource_metadata=" in result["_meta"]["mcp/www_authenticate"][0]
 
 def test_tools_list_exposes_oauth_security_scheme(monkeypatch, tmp_path):
     _configure(monkeypatch, tmp_path)
-    client = TestClient(create_app())
-    response = client.post(
-        "/mcp",
-        json={"jsonrpc": "2.0", "id": 3, "method": "tools/list"},
-    )
-    assert response.status_code == 200
-    tools = response.json()["result"]["tools"]
-    browser_open = next(tool for tool in tools if tool["name"] == "browser_open")
-    assert browser_open["_meta"]["securitySchemes"] == [
-        {"type": "oauth2", "scopes": ["browser:access"]}
-    ]
+    with TestClient(create_app(), base_url="https://browser-ai.onrender.com") as client:
+        response = client.post(
+            "/mcp",
+            json={"jsonrpc": "2.0", "id": 3, "method": "tools/list"},
+        )
+        assert response.status_code == 200
+        tools = response.json()["result"]["tools"]
+        browser_open = next(tool for tool in tools if tool["name"] == "browser_open")
+        assert browser_open["_meta"]["securitySchemes"] == [
+            {"type": "oauth2", "scopes": ["browser:access"]}
+        ]
 
 
 def test_oauth_access_token_authorizes_mcp_tool_call(monkeypatch, tmp_path):
     _configure(monkeypatch, tmp_path)
-    client = TestClient(create_app())
-    client_id = _make_client(client)
-    verifier = "test-verifier-0123456789012345678901234567890123456789"
-    code = _authorize(client, client_id, verifier)
-    token_response = client.post(
-        "/oauth/token",
-        data={
-            "grant_type": "authorization_code",
-            "code": code,
-            "client_id": client_id,
-            "redirect_uri": REDIRECT,
-            "code_verifier": verifier,
-            "resource": RESOURCE,
-        },
-    )
-    assert token_response.status_code == 200
-    access_token = token_response.json()["access_token"]
+    with TestClient(create_app(), base_url="https://browser-ai.onrender.com") as client:
+        client_id = _make_client(client)
+        verifier = "test-verifier-0123456789012345678901234567890123456789"
+        code = _authorize(client, client_id, verifier)
+        token_response = client.post(
+            "/oauth/token",
+            data={
+                "grant_type": "authorization_code",
+                "code": code,
+                "client_id": client_id,
+                "redirect_uri": REDIRECT,
+                "code_verifier": verifier,
+                "resource": RESOURCE,
+            },
+        )
+        assert token_response.status_code == 200
+        access_token = token_response.json()["access_token"]
 
     tool_response = client.post(
         "/mcp",
