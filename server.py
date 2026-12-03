@@ -21,7 +21,7 @@ from workspace import workspace_routes, _session, _workspace, _safe_file
 from oauth_server import OAuthBearerAuthMiddleware, oauth_routes
 
 PORT = int(os.getenv("PORT", "10000"))
-ISSUER_URL = urlparse(os.getenv("BROWSER_AI_ISSUER", "https://browser-ai.onrender.com"))
+ISSUER_URL = urlparse((os.getenv("BROWSER_AI_ISSUER") or os.getenv("RENDER_EXTERNAL_URL") or "https://browser-ai.onrender.com").rstrip("/"))
 ISSUER_HOST = ISSUER_URL.hostname or "browser-ai.onrender.com"
 ISSUER_NETLOC = ISSUER_URL.netloc or ISSUER_HOST
 mcp = FastMCP(
