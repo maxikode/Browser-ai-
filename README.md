@@ -4,7 +4,7 @@
 
 ## Что реализовано
 
-- MCP endpoint `/mcp` (Streamable HTTP) с Bearer-аутентификацией.
+- MCP endpoint `/mcp` (Streamable HTTP) с собственной OAuth 2.1 авторизацией: Authorization Code + обязательный PKCE S256, Resource Indicators, Protected Resource Metadata, Authorization Server Metadata, CIMD и Dynamic Client Registration как fallback.
 - Playwright/Chromium: открыть публичный сайт, прочитать видимый текст, заполнить поле, нажать элемент после явного подтверждения.
 - Скачивание файла по точному тексту ссылки/кнопки после подтверждения.
 - MCP-инструменты `browser_open`, `browser_read`, `browser_fill`, `browser_click`, `browser_download`, `browser_close`, `workspace_list_files`, `workspace_read_text_file`.
@@ -19,13 +19,25 @@
 
 - Проект намеренно не содержит собственного ИИ-агента и не решает задачи автономно. Он предоставляет инструменты браузера и файлов для внешнего управляющего клиента.
 - Один общий браузер рассчитан на одного владельца/одну активную сессию. Не подключай одновременно несколько независимых пользователей или клиентов.
-- Веб-интерфейс и MCP используют один секрет `BROWSER_AI_TOKEN`. Не публикуй его, не отправляй в чат и не добавляй в GitHub.
+- `BROWSER_AI_TOKEN` остаётся секретом владельца: он используется для входа в веб-интерфейс и подтверждения согласия на OAuth-странице. MCP больше не принимает этот секрет напрямую как Bearer-токен; он принимает только короткоживущие OAuth access-токены. Не публикуй секрет и не добавляй его в GitHub.
 - Нажатия и скачивания требуют отдельного подтверждения. Заполнение формы не отправляет её автоматически.
 - Не используй раннюю версию для платежей, конфиденциальных аккаунтов или хранения паролей. Не вводи секреты в браузер.
 - Проверка адресов снижает риск доступа к внутренним ресурсам, но не является гарантией полной защиты от всех сетевых атак.
 - Файлы хранятся в контейнере Render. На бесплатном сервисе файловая система временная: при перезапуске или новом деплое файлы могут исчезнуть.
 - Пока нет терминала и запуска Python. Для них потребуется отдельная изолированная среда с ограничениями CPU, памяти, времени и сети.
 - Это ранняя версия. Перед использованием с важными данными нужны дополнительные тесты, лимиты запросов и постоянное хранилище.
+
+## OAuth 2.1
+
+- Discovery protected resource: `/.well-known/oauth-protected-resource/mcp`; canonical resource ID по умолчанию — `https://browser-ai.onrender.com/mcp`.
+- Discovery authorization server: `/.well-known/oauth-authorization-server`.
+- Client registration: приоритетный CIMD (`https://chatgpt.com/oauth/client.json` или callback-specific document); DCR `/oauth/register` остаётся fallback. Разрешены только public clients с методом `none` и HTTPS callback ChatGPT.
+- Authorization: `/oauth/authorize`; Token: `/oauth/token`.
+- Поддерживается Authorization Code + PKCE S256, одноразовые коды, проверка redirect URI, client_id, resource и audience.
+- При первом согласии владелец подтверждает доступ секретом `BROWSER_AI_TOKEN`; секрет не передаётся MCP-клиенту.
+- Access-токены действуют 1 час. Секрет подписи выводится из `BROWSER_AI_TOKEN` и не хранится в GitHub.
+- Список DCR-клиентов хранится в `/tmp/browser-ai-oauth`. На бесплатном Render это временное хранилище: после перезапуска клиент может зарегистрироваться заново. CIMD не требует локального хранения регистрации.
+- Эта реализация — минимальный собственный OAuth Authorization Server; перед production-использованием необходимы интеграционные тесты полного OAuth flow и проверка callback URL по актуальным требованиям клиента.
 
 ## Подключение к ChatGPT
 
@@ -34,7 +46,10 @@
 ## Переменные окружения
 
 Обязательная:
-- `BROWSER_AI_TOKEN` — случайный секрет не короче 32 символов. Используется для входа в веб-интерфейс и MCP.
+- `BROWSER_AI_TOKEN` — случайный секрет не короче 32 символов. Используется для входа в веб-интерфейс и подтверждения OAuth-согласия.
+- `BROWSER_AI_ISSUER` — необязательно; публичный HTTPS issuer (origin сервера без `/mcp`), по умолчанию `https://browser-ai.onrender.com`.
+- `BROWSER_AI_RESOURCE` — необязательно; canonical resource identifier MCP endpoint, по умолчанию `https://browser-ai.onrender.com/mcp`.
+- `OAUTH_STORE_DIR` — необязательно; каталог динамических OAuth-клиентов, по умолчанию `/tmp/browser-ai-oauth`.
 
 Необязательная:
 - `WORKSPACE_ROOT` — путь для файлов; по умолчанию `/tmp/browser-ai-workspaces`.
