@@ -183,3 +183,53 @@ def test_mcp_tool_call_returns_oauth_challenge_without_token(monkeypatch, tmp_pa
     assert result["isError"] is True
     assert "mcp/www_authenticate" in result["_meta"]
     assert "resource_metadata=" in result["_meta"]["mcp/www_authenticate"][0]
+
+def test_tools_list_exposes_oauth_security_scheme(monkeypatch, tmp_path):
+    _configure(monkeypatch, tmp_path)
+    client = TestClient(create_app())
+    response = client.post(
+        "/mcp",
+        json={"jsonrpc": "2.0", "id": 3, "method": "tools/list"},
+    )
+    assert response.status_code == 200
+    tools = response.json()["result"]["tools"]
+    browser_open = next(tool for tool in tools if tool["name"] == "browser_open")
+    assert browser_open["_meta"]["securitySchemes"] == [
+        {"type": "oauth2", "scopes": ["browser:access"]}
+    ]
+
+
+def test_oauth_access_token_authorizes_mcp_tool_call(monkeypatch, tmp_path):
+    _configure(monkeypatch, tmp_path)
+    client = TestClient(create_app())
+    client_id = _make_client(client)
+    verifier = "test-verifier-0123456789012345678901234567890123456789"
+    code = _authorize(client, client_id, verifier)
+    token_response = client.post(
+        "/oauth/token",
+        data={
+            "grant_type": "authorization_code",
+            "code": code,
+            "client_id": client_id,
+            "redirect_uri": REDIRECT,
+            "code_verifier": verifier,
+            "resource": RESOURCE,
+        },
+    )
+    assert token_response.status_code == 200
+    access_token = token_response.json()["access_token"]
+
+    tool_response = client.post(
+        "/mcp",
+        headers={"Authorization": f"Bearer {access_token}"},
+        json={
+            "jsonrpc": "2.0",
+            "id": 4,
+            "method": "tools/call",
+            "params": {"name": "workspace_list_files", "arguments": {}},
+        },
+    )
+    assert tool_response.status_code == 200
+    assert tool_response.json()["result"]["isError"] is False
+    assert "пустое" in tool_response.json()["result"]["content"][0]["text"].lower()
+
