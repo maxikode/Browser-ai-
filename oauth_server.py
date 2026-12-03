@@ -25,7 +25,7 @@ from starlette.routing import Route
 
 from workspace import _session
 
-ISSUER = os.getenv("BROWSER_AI_ISSUER", "https://browser-ai.onrender.com").rstrip("/")
+ISSUER = (os.getenv("BROWSER_AI_ISSUER") or os.getenv("RENDER_EXTERNAL_URL") or "https://browser-ai.onrender.com").rstrip("/")
 RESOURCE = os.getenv("BROWSER_AI_RESOURCE", ISSUER + "/mcp")
 TOKEN_SECRET = hmac.new(
     os.getenv("BROWSER_AI_TOKEN", "").encode(),
