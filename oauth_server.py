@@ -458,11 +458,16 @@ class OAuthBearerAuthMiddleware:
         except (ValueError, UnicodeDecodeError):
             return await self.app(scope, replay_receive, send)
 
-        is_tool_call = (
-            isinstance(payload, dict)
-            and payload.get("jsonrpc") == "2.0"
-            and payload.get("method") == "tools/call"
-        )
+        def contains_tool_call(item):
+            if isinstance(item, list):
+                return any(contains_tool_call(entry) for entry in item)
+            return (
+                isinstance(item, dict)
+                and item.get("jsonrpc") == "2.0"
+                and item.get("method") == "tools/call"
+            )
+
+        is_tool_call = contains_tool_call(payload)
         if not is_tool_call:
             return await self.app(scope, replay_receive, send)
 
