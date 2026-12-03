@@ -140,7 +140,8 @@ async def _get_client(client_id: str):
         return None
 
     redirects = metadata.get("redirect_uris") if isinstance(metadata, dict) else None
-    auth_method = metadata.get("token_endpoint_auth_method", "") if isinstance(metadata, dict) else ""
+    auth_methods = metadata.get("token_endpoint_auth_methods_supported", []) if isinstance(metadata, dict) else []
+    legacy_auth_method = metadata.get("token_endpoint_auth_method", "") if isinstance(metadata, dict) else ""
     grants = metadata.get("grant_types", ["authorization_code"]) if isinstance(metadata, dict) else []
     responses = metadata.get("response_types", ["code"]) if isinstance(metadata, dict) else []
     if (
@@ -148,7 +149,12 @@ async def _get_client(client_id: str):
         or metadata.get("client_id") != client_id
         or not isinstance(redirects, list) or not redirects or len(redirects) > 10
         or any(not isinstance(uri, str) or not _valid_redirect(uri) for uri in redirects)
-        or auth_method != "none"
+        or (
+            not (
+                isinstance(auth_methods, list) and "none" in auth_methods
+            )
+            and legacy_auth_method != "none"
+        )
         or not isinstance(grants, list) or "authorization_code" not in grants
         or not isinstance(responses, list) or "code" not in responses
     ):
@@ -420,7 +426,7 @@ class OAuthBearerAuthMiddleware:
 
     def __init__(self, app):
         self.app = app
-        self.metadata_url = ISSUER + "/.well-known/oauth-protected-resource/mcp"
+        self.metadata_url = ISSUER + "/.well-known/oauth-protected-resource"
 
     async def __call__(self, scope, receive, send):
         if (
