@@ -146,6 +146,26 @@ def test_authorization_code_pkce_and_single_use(monkeypatch, tmp_path):
     assert replay.json()["error"] == "invalid_grant"
 
 
+def test_mcp_batch_tool_call_requires_oauth(monkeypatch, tmp_path):
+    _configure(monkeypatch, tmp_path)
+    client = TestClient(create_app())
+    response = client.post(
+        "/mcp",
+        json=[
+            {"jsonrpc": "2.0", "id": 1, "method": "ping"},
+            {
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "tools/call",
+                "params": {"name": "browser_read", "arguments": {}},
+            },
+        ],
+    )
+    assert response.status_code == 200
+    assert response.json()["id"] == 2
+    assert response.json()["result"]["isError"] is True
+
+
 def test_mcp_tool_call_returns_oauth_challenge_without_token(monkeypatch, tmp_path):
     monkeypatch.setenv("BROWSER_AI_TOKEN", "test-owner-secret-for-oauth-tests")
     monkeypatch.setenv("OAUTH_STORE_DIR", str(tmp_path))
