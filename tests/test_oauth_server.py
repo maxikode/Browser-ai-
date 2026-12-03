@@ -1,4 +1,5 @@
 import hashlib
+import hmac
 import re
 from urllib.parse import parse_qs, urlparse
 
@@ -6,6 +7,21 @@ from starlette.testclient import TestClient
 
 import oauth_server as oauth
 from server import create_app
+
+
+def _configure(monkeypatch, tmp_path):
+    owner_secret = "test-owner-secret-for-oauth-tests"
+    monkeypatch.setenv("BROWSER_AI_TOKEN", owner_secret)
+    monkeypatch.setenv("OAUTH_STORE_DIR", str(tmp_path))
+    monkeypatch.setattr(oauth, "TOKEN_SECRET", hmac.new(
+        owner_secret.encode(), b"browser-ai-oauth-access-token-v1", hashlib.sha256
+    ).digest())
+    monkeypatch.setattr(oauth, "STORE_DIR", tmp_path)
+    monkeypatch.setattr(oauth, "CLIENTS_FILE", tmp_path / "clients.json")
+    monkeypatch.setattr(oauth, "_clients_cache", None)
+    monkeypatch.setattr(oauth, "_auth_codes", {})
+    monkeypatch.setattr(oauth, "_auth_transactions", {})
+    return owner_secret
 
 
 REDIRECT = "https://chatgpt.com/connector_platform_oauth_redirect"
@@ -64,11 +80,7 @@ def _authorize(client, client_id, verifier):
 
 
 def test_discovery_metadata_and_health(monkeypatch, tmp_path):
-    monkeypatch.setenv("BROWSER_AI_TOKEN", "test-owner-secret-for-oauth-tests")
-    monkeypatch.setenv("OAUTH_STORE_DIR", str(tmp_path))
-    monkeypatch.setattr(oauth, "STORE_DIR", tmp_path)
-    monkeypatch.setattr(oauth, "CLIENTS_FILE", tmp_path / "clients.json")
-    monkeypatch.setattr(oauth, "_clients_cache", None)
+    _configure(monkeypatch, tmp_path)
     client = TestClient(create_app())
     protected = client.get("/.well-known/oauth-protected-resource")
     authorization = client.get("/.well-known/oauth-authorization-server")
@@ -83,13 +95,7 @@ def test_discovery_metadata_and_health(monkeypatch, tmp_path):
 
 
 def test_authorization_code_pkce_and_single_use(monkeypatch, tmp_path):
-    monkeypatch.setenv("BROWSER_AI_TOKEN", "test-owner-secret-for-oauth-tests")
-    monkeypatch.setenv("OAUTH_STORE_DIR", str(tmp_path))
-    monkeypatch.setattr(oauth, "STORE_DIR", tmp_path)
-    monkeypatch.setattr(oauth, "CLIENTS_FILE", tmp_path / "clients.json")
-    monkeypatch.setattr(oauth, "_clients_cache", None)
-    monkeypatch.setattr(oauth, "_auth_codes", {})
-    monkeypatch.setattr(oauth, "_auth_transactions", {})
+    _configure(monkeypatch, tmp_path)
     client = TestClient(create_app())
     client_id = _make_client(client)
     verifier = "test-verifier-0123456789012345678901234567890123456789"
