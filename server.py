@@ -1,4 +1,5 @@
 import asyncio
+from contextlib import asynccontextmanager
 import hashlib
 import hmac
 import ipaddress
@@ -8,6 +9,7 @@ from pathlib import Path
 from urllib.parse import urlparse
 
 from mcp.server.fastmcp import FastMCP
+from mcp.server.transport_security import TransportSecuritySettings
 from playwright.async_api import async_playwright
 from starlette.applications import Starlette
 from starlette.requests import Request
@@ -320,6 +322,22 @@ async def health(_request):
     return JSONResponse({"status": "ok", "service": "browser-ai"})
 
 
+# The MCP transport has its own /mcp route. Mounting at "/" keeps the public
+# endpoint exactly /mcp rather than accidentally nesting it at /mcp/mcp.
+MCP_APP = mcp.streamable_http_app(
+    transport_security=TransportSecuritySettings(
+        allowed_hosts=["browser-ai.onrender.com", "browser-ai.onrender.com:*"]
+    )
+)
+
+
+@asynccontextmanager
+async def mcp_lifespan(_app):
+    # A mounted ASGI sub-application does not run its own lifespan.
+    async with mcp.session_manager.run():
+        yield
+
+
 
 def create_app():
     token = os.getenv("BROWSER_AI_TOKEN", "").strip()
@@ -337,8 +355,8 @@ def create_app():
         Route("/api/browser/download", browser_download_ui, methods=["POST"]),
         Route("/api/browser/close", browser_close_ui, methods=["POST"]),
         *workspace_routes(),
-        Mount("/mcp", app=mcp.streamable_http_app()),
-    ])
+        Mount("/", app=MCP_APP),
+    ], lifespan=mcp_lifespan)
     app.add_middleware(OAuthBearerAuthMiddleware)
     return app
 
