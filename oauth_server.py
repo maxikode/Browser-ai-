@@ -477,14 +477,25 @@ class OAuthBearerAuthMiddleware:
         if validate_access_token(token_value):
             return await self.app(scope, replay_receive, send)
 
-        request_id = payload.get("id")
-        if request_id is None:
-            return await JSONResponse({}, status_code=202)(scope, receive, send)
-
         challenge = (
             f'Bearer resource_metadata="{self.metadata_url}", '
             'error="invalid_token", error_description="Browser AI login is required."'
         )
+
+        # A JSON-RPC batch has no single request id for an MCP auth challenge.
+        # Return HTTP 401 so the client can start OAuth rather than silently
+        # accepting or executing any unauthenticated tool call in the batch.
+        if isinstance(payload, list):
+            response = JSONResponse(
+                {"error": "Unauthorized"},
+                status_code=401,
+                headers={"WWW-Authenticate": challenge, "Cache-Control": "no-store"},
+            )
+            return await response(scope, receive, send)
+
+        request_id = payload.get("id")
+        if request_id is None:
+            return await JSONResponse({}, status_code=202)(scope, receive, send)
         result = {
             "content": [{"type": "text", "text": "Authentication required. Connect your Browser AI account to continue."}],
             "_meta": {"mcp/www_authenticate": [challenge]},
